@@ -628,7 +628,8 @@ def run_tests(quick=False):
     
     for i, tc in enumerate(tests_to_run):
         # Unique user_id per test to avoid memory cross-contamination
-        user_id = f"tester_{hashlib.md5(f'{tc['npc_id']}_{i}'.encode()).hexdigest()[:8]}"
+        digest = hashlib.md5(f"{tc['npc_id']}_{i}".encode()).hexdigest()[:8]
+        user_id = f"tester_{digest}"
         
         cat = tc["category"]
         npc = tc["npc_id"]
