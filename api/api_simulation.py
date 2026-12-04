@@ -23,13 +23,26 @@ from flask_cors import CORS
 import json
 import hashlib
 import os
+import sys
+import logging
 import random
 import time as _time
-import requests
+
+_API_DIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT_DIR = os.path.dirname(_API_DIR)
+for _path in (_ROOT_DIR, _API_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
 from city_economy import get_economy_summary, calculate_city_economy
+from netutil import request_with_retries, validate_arweave_tx_id
+from request_parse import query_int, register_input_errors
+
+log = logging.getLogger("ao.world.api")
 
 app = Flask(__name__)
 CORS(app)
+register_input_errors(app)
 
 # =============================================================================
 # SERVER-SIDE TICK TRACKING
@@ -72,28 +85,32 @@ def override_server_tick(ao_tick: int):
 # AO COMPUTE UNIT — AUTHORITATIVE TICK SOURCE
 # =============================================================================
 
-AO_PROCESS_ID = "FaYphsc8GASaJEBhg4X3ZZV7jQ5hGci9klFY90mLf0E"
-AO_CU_ENDPOINTS = [
-    "https://cu.ao-testnet.xyz",
-    "https://cu2.ao-testnet.xyz",
-]
+AO_PROCESS_ID = os.environ.get(
+    "AO_PROCESS_ID", "FaYphsc8GASaJEBhg4X3ZZV7jQ5hGci9klFY90mLf0E"
+).strip()
+_AO_CU_PRIMARY = os.environ.get("AO_CU_URL", "https://cu.ao-testnet.xyz").strip()
+AO_CU_ENDPOINTS = []
+for _cu_url in (_AO_CU_PRIMARY, "https://cu.ao-testnet.xyz", "https://cu2.ao-testnet.xyz"):
+    if _cu_url and _cu_url not in AO_CU_ENDPOINTS:
+        AO_CU_ENDPOINTS.append(_cu_url)
 _ao_tick_cache = {"tick": 0, "ts": 0.0}  # Simple time-based cache
 _AO_TICK_CACHE_TTL = 30  # seconds — don't hammer the CU
 
 def fetch_ao_tick() -> int:
     """Query the AO CU for the authoritative world tick.
-    
+
     Returns the AO tick if reachable, or 0 if all CUs fail.
-    Results are cached for 30s to avoid rate-limiting.
+    Successes and failures are cached for 30s so a down CU does not stall
+    every world-state request.
     """
     now = _time.time()
-    if now - _ao_tick_cache["ts"] < _AO_TICK_CACHE_TTL and _ao_tick_cache["tick"] > 0:
+    if _ao_tick_cache["ts"] and now - _ao_tick_cache["ts"] < _AO_TICK_CACHE_TTL:
         return _ao_tick_cache["tick"]
-    
+
     for cu_url in AO_CU_ENDPOINTS:
         try:
-            # AO CU dryrun endpoint
-            resp = requests.post(
+            resp = request_with_retries(
+                "POST",
                 f"{cu_url}/dry-run?process-id={AO_PROCESS_ID}",
                 json={
                     "Id": "0000000000000000000000000000000000000000001",
@@ -108,10 +125,12 @@ def fetch_ao_tick() -> int:
                     ],
                 },
                 timeout=6,
+                retries=1,
+                retry_on_timeout=False,
+                idempotent=True,
             )
             if resp.status_code == 200:
                 data = resp.json()
-                # AO returns Messages array; first message Data is JSON
                 messages = data.get("Messages", [])
                 if messages and messages[0].get("Data"):
                     ao_data = json.loads(messages[0]["Data"])
@@ -119,16 +138,17 @@ def fetch_ao_tick() -> int:
                     if ao_tick > 0:
                         _ao_tick_cache["tick"] = ao_tick
                         _ao_tick_cache["ts"] = now
-                        # Sync server tick so fallback stays close
                         override_server_tick(ao_tick)
                         return ao_tick
-            elif resp.status_code == 429:
-                _time.sleep(1)  # Brief pause before trying next CU
-        except Exception as e:
-            print(f"[AO CU] {cu_url} failed: {e}")
+            else:
+                log.warning("AO CU %s returned HTTP %s", cu_url, resp.status_code)
+        except Exception as exc:
+            log.warning("AO CU %s failed: %s", cu_url, exc)
             continue
-    
-    return 0  # All CUs failed
+
+    _ao_tick_cache["tick"] = 0
+    _ao_tick_cache["ts"] = now
+    return 0
 
 
 
@@ -1217,8 +1237,8 @@ def list_npcs():
         npcs = [n for n in npcs if str(n.get("block")) == block]
     
     # Pagination - allow up to 1000 NPCs for full simulation
-    limit = min(int(request.args.get("limit", 50)), 1000)
-    offset = int(request.args.get("offset", 0))
+    limit = query_int("limit", 50, lo=1, hi=1000)
+    offset = query_int("offset", 0, lo=0)
     
     total = len(npcs)
     npcs = npcs[offset:offset + limit]
@@ -1237,7 +1257,7 @@ def list_all_npcs():
     Get all NPCs with full profiles (from chunked data).
     Returns 800 NPCs with physical descriptions, alignment, etc.
     """
-    limit = min(int(request.args.get("limit", 800)), 10000)
+    limit = query_int("limit", 800, lo=1, hi=10000)
     npcs = get_npcs_from_chunks(max_npcs=limit)
     
     return jsonify({
@@ -1269,7 +1289,7 @@ def get_npc_state_endpoint(npc_id):
     if not npc:
         return jsonify({"error": f"NPC {npc_id} not found"}), 404
     
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     state = get_npc_state(npc, tick)
     state["npc"] = npc  # Include full NPC data
     
@@ -1279,7 +1299,7 @@ def get_npc_state_endpoint(npc_id):
 @app.route("/api/npcs/at/<location>")
 def get_npcs_at_location(location):
     """Get all NPCs at a specific location at a tick."""
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     npcs = get_npcs()
     
     at_location = []
@@ -1336,7 +1356,7 @@ def simulation_tick():
     Returns all NPC states and events.
     Add ?full=true to get all NPC states (slower).
     """
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     full = request.args.get("full", "false").lower() == "true"
     npcs = get_npcs()
     
@@ -1567,9 +1587,9 @@ def get_news():
     - outlet: filter by outlet (temple_herald, chrome_wire, neon_underground, undercity_voice)
     - count: number of articles (default: 10, max: 50)
     """
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     outlet_filter = request.args.get("outlet")
-    count = min(int(request.args.get("count", 10)), 50)
+    count = query_int("count", 10, lo=1, hi=50)
     
     articles = []
     
@@ -1621,8 +1641,8 @@ def get_news():
 @app.route("/api/news/headlines")
 def get_headlines():
     """Get latest headlines only."""
-    tick = int(request.args.get("tick", 100))
-    count = min(int(request.args.get("count", 5)), 20)
+    tick = query_int("tick", 100, lo=0)
+    count = query_int("count", 5, lo=1, hi=20)
     
     headlines = []
     for i in range(count):
@@ -1768,7 +1788,7 @@ def generate_events(tick: int, location_counts: dict) -> list:
 @app.route("/api/simulation/time")
 def get_time():
     """Get time info for a tick."""
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     return jsonify(get_time_info(tick))
 
 
@@ -1778,7 +1798,7 @@ def get_traffic():
     Get traffic and street activity for a tick.
     Returns vehicles, public transport, emergency services active at this time.
     """
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     time_info = get_time_info(tick)
     time_period = time_info["period"]
     hour = time_info["hour"]
@@ -2142,7 +2162,7 @@ def get_social_groups():
         return jsonify({"error": "Social dynamics module not available"}), 500
     
     npcs = get_npcs()
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     workplace_filter = request.args.get("workplace")
     building_filter = request.args.get("building")
     
@@ -2235,12 +2255,20 @@ ARWEAVE_GATEWAY = "https://arweave.net"
 
 def fetch_from_arweave(tx_id: str) -> dict:
     """Fetch data from Arweave by transaction ID."""
+    tx_id = validate_arweave_tx_id(tx_id)
     try:
-        response = requests.get(f"{ARWEAVE_GATEWAY}/{tx_id}", timeout=10)
+        response = request_with_retries(
+            "GET",
+            f"{ARWEAVE_GATEWAY}/{tx_id}",
+            timeout=10,
+            retries=2,
+            idempotent=True,
+        )
         if response.status_code == 200:
             return response.json()
-    except Exception as e:
-        print(f"Arweave fetch error: {e}")
+        log.warning("Arweave fetch %s returned HTTP %s", tx_id, response.status_code)
+    except Exception as exc:
+        log.warning("Arweave fetch error for %s: %s", tx_id, exc)
     return None
 
 
@@ -2365,38 +2393,56 @@ def generate_scene():
 # The frontend calls THIS service for /api/npc/chat, but the actual chat
 # handler lives in npc_chat.py on the ao-npc-chat service. Proxy the requests.
 
-CHAT_SERVICE_URL = os.environ.get(
-    "CHAT_SERVICE_URL",
-    "https://ao-npc-chat-1071951656531.us-central1.run.app"
-)
+CHAT_SERVICE_URL = os.environ.get("CHAT_SERVICE_URL", "").strip().rstrip("/")
+
+def _chat_proxy_unconfigured():
+    return jsonify({
+        "error": "Chat proxy is not configured. Set CHAT_SERVICE_URL. See .env.example.",
+    }), 503
 
 @app.route("/api/npc/chat", methods=["POST", "OPTIONS"])
 def proxy_npc_chat():
     """Proxy chat requests to the ao-npc-chat service."""
     if request.method == "OPTIONS":
         return "", 200
+    if not CHAT_SERVICE_URL:
+        return _chat_proxy_unconfigured()
     try:
-        resp = requests.post(
+        resp = request_with_retries(
+            "POST",
             f"{CHAT_SERVICE_URL}/api/npc/chat",
             json=request.get_json(silent=True),
             headers={"Content-Type": "application/json"},
-            timeout=30
+            timeout=30,
+            retries=1,
+            retry_on_timeout=False,
+            idempotent=False,
         )
         return (resp.text, resp.status_code, {"Content-Type": "application/json"})
-    except Exception as e:
-        return jsonify({"error": f"Chat service unavailable: {e}"}), 503
+    except Exception as exc:
+        log.warning("Chat proxy failed: %s", exc)
+        return jsonify({"error": "Chat service unavailable"}), 503
 
 @app.route("/api/npc/state/<npc_id>/<int:tick>", methods=["GET"])
 def proxy_npc_state_chat(npc_id, tick):
     """Proxy NPC state requests (chat-style URL) to ao-npc-chat."""
+    if not CHAT_SERVICE_URL:
+        return _chat_proxy_unconfigured()
+    from netutil import sanitize_storage_id
+    npc_id = sanitize_storage_id(npc_id, field="npc_id")
     try:
-        resp = requests.get(
+        resp = request_with_retries(
+            "GET",
             f"{CHAT_SERVICE_URL}/api/npc/state/{npc_id}/{tick}",
-            timeout=10
+            timeout=10,
+            retries=1,
+            retry_on_timeout=False,
+            idempotent=True,
         )
         return (resp.text, resp.status_code, {"Content-Type": "application/json"})
-    except Exception as e:
-        return jsonify({"error": f"Chat service unavailable: {e}"}), 503
+    except Exception as exc:
+        log.warning("Chat state proxy failed: %s", exc)
+        return jsonify({"error": "Chat service unavailable"}), 503
 
 @app.route("/api/world-state", methods=["GET"])
 def world_state_api():
@@ -2408,7 +2454,8 @@ def world_state_api():
     raw_tick = request.args.get("tick", None)
     ao_tick = 0
     ao_live = False
-    if raw_tick is None or int(raw_tick) <= 0:
+    parsed_tick = None if raw_tick is None or raw_tick == "" else query_int("tick", 0)
+    if parsed_tick is None or parsed_tick <= 0:
         # Primary: query AO CRON for authoritative tick
         ao_tick = fetch_ao_tick()
         if ao_tick > 0:
@@ -2418,7 +2465,7 @@ def world_state_api():
             # Fallback: server auto-advancing tick
             tick = get_server_tick()
     else:
-        tick = int(raw_tick)
+        tick = parsed_tick
 
     time_info = get_time_info(tick)
     npcs = get_npcs()
@@ -2501,7 +2548,7 @@ def economy_detail_api():
     Query params:
         tick (int): simulation tick (optional, defaults to 100)
     """
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     population = len(get_npcs())
     eco = calculate_city_economy(tick, population)
     return jsonify(eco)
@@ -2510,11 +2557,22 @@ def economy_detail_api():
 @app.route("/api/health", methods=["GET"])
 def proxy_health():
     """Health check — also proxies to chat service health."""
-    try:
-        resp = requests.get(f"{CHAT_SERVICE_URL}/api/health", timeout=5)
-        remote = resp.json() if resp.ok else {}
-    except Exception:
-        remote = {"chat_service": "unreachable"}
+    if not CHAT_SERVICE_URL:
+        remote = {"chat_service": "not_configured"}
+    else:
+        try:
+            resp = request_with_retries(
+                "GET",
+                f"{CHAT_SERVICE_URL}/api/health",
+                timeout=5,
+                retries=1,
+                retry_on_timeout=False,
+                idempotent=True,
+            )
+            remote = resp.json() if resp.ok else {}
+        except Exception as exc:
+            log.warning("Chat health check failed: %s", exc)
+            remote = {"chat_service": "unreachable"}
     return jsonify({
         "status": "ok",
         "simulation_api": True,
@@ -2532,28 +2590,45 @@ _imagen_model = None
 
 def _get_gemini():
     global _gemini_model
+    if _gemini_model is False:
+        return None
     if _gemini_model is None:
         try:
             import vertexai
             from vertexai.generative_models import GenerativeModel
-            project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT", "wandern-project-startup")
-            vertexai.init(project=project, location="us-central1")
+            project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
+            if not project:
+                log.info("GCP_PROJECT is not set; scene generation stays in mock mode")
+                _gemini_model = False
+                return None
+            vertexai.init(
+                project=project,
+                location=os.environ.get("GCP_LOCATION", "us-central1"),
+            )
             _gemini_model = GenerativeModel("gemini-2.0-flash")
-            print(f"✅ Gemini loaded for scene generation (project={project})")
-        except Exception as e:
-            print(f"⚠️ Gemini not available for scene gen: {e}")
+            log.info("Gemini loaded for scene generation")
+        except Exception as exc:
+            log.warning("Gemini not available for scene gen: %s", exc)
+            _gemini_model = False
+            return None
     return _gemini_model
 
 def _get_imagen():
     global _imagen_model
+    if _imagen_model is False:
+        return None
+    if _get_gemini() is None:
+        _imagen_model = False
+        return None
     if _imagen_model is None:
         try:
             from vertexai.preview.vision_models import ImageGenerationModel
             _imagen_model = ImageGenerationModel.from_pretrained("imagen-3.0-generate-002")
-            print("✅ Imagen 3 loaded for scene generation")
-        except Exception as e:
-            print(f"⚠️ Imagen not available: {e}")
-    return _imagen_model
+            log.info("Imagen 3 loaded for scene generation")
+        except Exception as exc:
+            log.warning("Imagen not available: %s", exc)
+            _imagen_model = False
+    return _imagen_model or None
 
 # Signal Noir scene locations
 _SCENE_LOCATIONS = {

@@ -6,8 +6,12 @@
 set -e
 
 # Configuration
-PROJECT_ID="wandern-project-startup"
-REGION="us-central1"
+PROJECT_ID="${GCP_PROJECT:-${GOOGLE_CLOUD_PROJECT:-}}"
+REGION="${GCP_LOCATION:-us-central1}"
+if [ -z "$PROJECT_ID" ]; then
+    echo "GCP_PROJECT is required. See .env.example." >&2
+    exit 1
+fi
 SERVICE_NAME="ao-world-engine"
 IMAGE_NAME="gcr.io/${PROJECT_ID}/${SERVICE_NAME}"
 

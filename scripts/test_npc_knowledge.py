@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import requests
 
-API_URL = "https://ao-npc-chat-1071951656531.us-east1.run.app"
+API_URL = os.environ.get("NPC_CHAT_API_URL", "http://localhost:8080")
 RESULTS_DIR = os.path.join(os.path.dirname(__file__), '..', 'data')
 
 # ============================================================

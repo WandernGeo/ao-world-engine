@@ -7,6 +7,8 @@ Uploads all world_codec JSON files to Arweave for permanent storage.
 
 import sys, os, json, time, argparse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'api'))
+from netutil import ConfigError, resolve_wallet_path, retry_call
 
 WALLET_PATH = os.path.join(os.path.dirname(__file__), '..', 'wallet.json')
 CODEC_DIR = os.path.join(os.path.dirname(__file__), '..', 'data', 'codec_chunks')
@@ -58,7 +60,7 @@ def upload_codec_chunk(filepath, wallet, dry_run=False):
         for tag in tags:
             tx.add_tag(tag["name"], tag["value"])
         tx.sign()
-        tx.send()
+        retry_call(tx.send, retries=2, label="arweave tx.send")
         
         if tx.id:
             print(f"     ✅ TX: {tx.id}")
@@ -96,7 +98,14 @@ def main():
     print(f"Mode: {'DRY RUN' if args.dry_run else 'LIVE UPLOAD'}")
     print("-" * 60)
     
-    wallet = arweave.Wallet(WALLET_PATH) if not args.dry_run else None
+    wallet = None
+    if not args.dry_run:
+        try:
+            wallet_file = resolve_wallet_path(WALLET_PATH)
+        except ConfigError as exc:
+            print(exc)
+            sys.exit(1)
+        wallet = arweave.Wallet(wallet_file)
     if wallet:
         print(f"Wallet: {wallet.address}")
     

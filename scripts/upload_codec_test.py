@@ -5,14 +5,17 @@ Uses the existing wallet to upload to mainnet (small files are free via bundler)
 """
 import json
 import os
+import sys
 import glob
 import arweave
 import tempfile
 from datetime import datetime
 
-WALLET_PATH = "$ARWEAVE_WALLET_PATH"
-CHUNKS_DIR = "/Users/ram/Documents/wandern/ao-world-engine/data/codec_chunks"
-RESULTS_FILE = "/Users/ram/Documents/wandern/ao-world-engine/data/world_codec_arweave_results.json"
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(_ROOT, "api"))
+from netutil import ConfigError, resolve_wallet_path, retry_call
+CHUNKS_DIR = os.path.join(_ROOT, "data", "codec_chunks")
+RESULTS_FILE = os.path.join(_ROOT, "data", "world_codec_arweave_results.json")
 
 def upload_chunk(wallet, filepath: str, is_testnet: bool = False) -> dict:
     """Upload a single chunk to Arweave."""
@@ -45,7 +48,7 @@ def upload_chunk(wallet, filepath: str, is_testnet: bool = False) -> dict:
     if not is_testnet:
         # Submit to network
         try:
-            tx.send()
+            retry_call(tx.send, retries=2, label="arweave tx.send")
             print(f"     ✅ Uploaded!")
             return {"success": True, "tx_id": tx.id, "size": len(data_bytes)}
         except Exception as e:
@@ -72,8 +75,13 @@ def main():
         print("🚀 MAINNET MODE - Will upload permanently\n")
     
     # Load wallet
-    print(f"📁 Loading wallet from {WALLET_PATH}")
-    wallet = arweave.Wallet(WALLET_PATH)
+    try:
+        wallet_file = resolve_wallet_path(os.path.join(_ROOT, "wallet.json"))
+    except ConfigError as exc:
+        print(exc)
+        sys.exit(1)
+    print(f"📁 Loading wallet from {wallet_file}")
+    wallet = arweave.Wallet(wallet_file)
     print(f"   Address: {wallet.address}")
     
     try:

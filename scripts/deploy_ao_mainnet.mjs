@@ -19,6 +19,7 @@ import Arweave from "arweave";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { loadWallet, withRetries, withTimeout } from "./ao_retry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -26,7 +27,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // CONFIG
 // =============================================================================
 
-const WALLET_PATH = process.env.WALLET_PATH || "/Users/ram/arweave-wallet.json";
+const WALLET_PATH = process.env.WALLET_PATH || path.join(__dirname, "../wallet.json");
+const AO_TIMEOUT_MS = Number(process.env.AO_TIMEOUT_MS || 30000);
 const AO_PROCESSES_DIR = path.join(__dirname, "../ao-processes");
 
 // AO Mainnet IDs
@@ -52,13 +54,13 @@ async function deployToMainnet() {
 
     // 1. Load and verify wallet
     console.log(`Loading wallet from: ${WALLET_PATH}`);
-    if (!fs.existsSync(WALLET_PATH)) {
-        console.error(`❌ Wallet not found at ${WALLET_PATH}`);
-        console.error("Set WALLET_PATH env var or place wallet at the default path");
+    let wallet;
+    try {
+        wallet = loadWallet(WALLET_PATH);
+    } catch (error) {
+        console.error(`❌ ${error.message}`);
         process.exit(1);
     }
-
-    const wallet = JSON.parse(fs.readFileSync(WALLET_PATH, "utf-8"));
     const address = await arweave.wallets.jwkToAddress(wallet);
     const balance = await arweave.wallets.getBalance(address);
     const ar = arweave.ar.winstonToAr(balance);
@@ -111,7 +113,8 @@ async function deployToMainnet() {
     console.log(`  CRON: every 10 minutes\n`);
 
     try {
-        const processId = await ao.spawn({
+        const processId = await withRetries(
+            () => withTimeout(ao.spawn({
             module: AO_MODULE,
             scheduler: AO_SCHEDULER,
             signer,
@@ -122,7 +125,9 @@ async function deployToMainnet() {
                 { name: "Cron-Tag-Action", value: "Cron" },
                 { name: "Name", value: "AO-World-Engine" }
             ]
-        });
+        }), AO_TIMEOUT_MS, "AO spawn"),
+            { retries: 1, label: "AO spawn" }
+        );
 
         console.log(`✅ Process spawned on AO!`);
         console.log(`   Process ID: ${processId}`);
@@ -223,7 +228,6 @@ async function deployToMainnet() {
         const config = {
             world: processId,
             deployedAt: new Date().toISOString(),
-            walletAddress: address,
             network: "mainnet"
         };
         fs.writeFileSync(configPath, JSON.stringify(config, null, 2));

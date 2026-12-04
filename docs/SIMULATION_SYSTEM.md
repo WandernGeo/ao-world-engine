@@ -474,7 +474,7 @@ def simulate_tick(world_state: dict, tick: int) -> dict:
 ### Test Script
 
 ```bash
-cd /Users/ram/Documents/wandern/ao-world-engine/scripts
+cd ./scripts
 python3 simulation_behaviors.py
 ```
 
@@ -512,7 +512,7 @@ python3 simulation_behaviors.py
 Open the Top-Down Visualizer:
 
 ```bash
-open /Users/ram/Documents/wandern/ao-world-engine/visualizer/index.html
+open ./visualizer/index.html
 ```
 
 Features:

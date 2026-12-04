@@ -10,12 +10,12 @@ import Arweave from "arweave";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { loadWallet, withRetries, withTimeout } from "./ao_retry.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Config
-const WALLET_PATH = process.env.WALLET_PATH ||
-    path.join(__dirname, "../wallet.json");  // Use local wallet.json
+const WALLET_PATH = process.env.WALLET_PATH || path.join(__dirname, "../wallet.json");
+const AO_TIMEOUT_MS = Number(process.env.AO_TIMEOUT_MS || 30000);
 const AO_PROCESSES_DIR = path.join(__dirname, "../ao-processes");
 
 // Initialize Arweave
@@ -32,7 +32,7 @@ async function deployWorldProcess() {
 
     // Load wallet
     console.log(`Loading wallet from: ${WALLET_PATH}`);
-    const wallet = JSON.parse(fs.readFileSync(WALLET_PATH, "utf-8"));
+    const wallet = loadWallet(WALLET_PATH);
 
     // Get wallet address for verification
     const address = await arweave.wallets.jwkToAddress(wallet);
@@ -66,7 +66,8 @@ async function deployWorldProcess() {
     // Spawn world process with CRON
     console.log("Spawning world process on AO...");
     try {
-        const processId = await ao.spawn({
+        const processId = await withRetries(
+            () => withTimeout(ao.spawn({
             module: "cNlipBptaF9JeFAf4wUmpi43EojNanIBos3EfNrEOWo", // AO Lua module
             scheduler: "_GQ33BkPtZrqxA84vM8Zk-N2aO0toNNu_C-l-rawrBA",
             signer,
@@ -76,7 +77,9 @@ async function deployWorldProcess() {
                 { name: "Cron-Interval", value: "1-minute" },
                 { name: "Cron-Tag-Action", value: "Cron" }
             ]
-        });
+        }), AO_TIMEOUT_MS, "AO spawn"),
+            { retries: 1, label: "AO spawn" }
+        );
 
         console.log(`✓ Process spawned: ${processId}\n`);
 

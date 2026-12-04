@@ -279,6 +279,6 @@ done
 
 | File | Purpose |
 |------|---------|
-| [world.lua](file:///Users/ram/Documents/wandern/ao-world-engine/ao-processes/world.lua) | Master process with CRON handler |
-| [AO_DEPLOYMENT.md](file:///Users/ram/Documents/wandern/ao-world-engine/docs/AO_DEPLOYMENT.md) | Deployment instructions |
-| [send_ao_message.mjs](file:///Users/ram/Documents/wandern/ao-world-engine/scripts/send_ao_message.mjs) | Query/message script |
+| [world.lua](../ao-processes/world.lua) | Master process with CRON handler |
+| [deploy_ao.sh](../scripts/deploy_ao.sh) | Deployment script |
+| [send_ao_message.mjs](../scripts/send_ao_message.mjs) | Query/message script |

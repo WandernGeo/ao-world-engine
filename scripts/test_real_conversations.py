@@ -33,9 +33,11 @@ try:
     import vertexai
     from vertexai.generative_models import GenerativeModel
     
-    project = os.environ.get("GCP_PROJECT", "your-gcp-project")
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
     location = os.environ.get("GCP_LOCATION", "us-central1")
-    
+    if not project:
+        raise RuntimeError("GCP_PROJECT is not set")
+
     vertexai.init(project=project, location=location)
     model = GenerativeModel("gemini-2.0-flash")
     HAS_VERTEX = True
@@ -195,7 +197,7 @@ def test_all_npcs():
     print(f"✅ Successful: {len(successful)}/{len(results)}")
     
     # Save results
-    output_file = "/Users/ram/Documents/wandern/ao-world-engine/conversation_test_results.json"
+    output_file = os.path.join(os.path.dirname(__file__), "..", "conversation_test_results.json")
     with open(output_file, 'w') as f:
         json.dump({
             "timestamp": datetime.now().isoformat(),

@@ -5,12 +5,13 @@ Creates a manifest that clients can discover via Arweave GraphQL tags.
 """
 
 import json
-import requests
+import os
+import sys
 from pathlib import Path
 from datetime import datetime
 
-# Arweave uploader endpoint
-UPLOADER_URL = "https://wandern-arweave-uploader-1071951656531.us-central1.run.app/"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
+from netutil import request_with_retries, require_env_url
 
 # NPC data path
 CHUNKS_DIR = Path("data/npc_chunks")
@@ -39,7 +40,14 @@ def upload_chunk(chunk_data: dict, chunk_name: str, tags: list = None) -> str:
     
     print(f"📤 Uploading {chunk_name}...")
     try:
-        response = requests.post(UPLOADER_URL, json=payload, timeout=180)
+        response = request_with_retries(
+            "POST",
+            require_env_url("ARWEAVE_UPLOADER_URL"),
+            json=payload,
+            timeout=180,
+            retries=2,
+            idempotent=False,
+        )
         result = response.json()
         
         if "tx_id" in result and not result["tx_id"].startswith("pending_"):

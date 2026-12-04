@@ -49,8 +49,8 @@ graph TD
 
 | File | Purpose |
 |------|---------|
-| [`simulationEngine.ts`](file:///Users/ram/Documents/wandern/ao-world-engine-studio/src/lib/simulationEngine.ts) | Computes NPC positions + events for any tick |
-| [`SimulationProvider.tsx`](file:///Users/ram/Documents/wandern/ao-world-engine-studio/src/components/SimulationProvider.tsx) | Shares `worldState` across all pages via React context |
+| [`simulationEngine.ts`](ao-world-engine-studio/src/lib/simulationEngine.ts) | Computes NPC positions + events for any tick |
+| [`SimulationProvider.tsx`](ao-world-engine-studio/src/components/SimulationProvider.tsx) | Shares `worldState` across all pages via React context |
 
 **How it works:** Given a tick number and NPC list, the engine deterministically produces the same events and positions every time (FNV-1a hash, no `Math.random()`). 
 
@@ -89,8 +89,8 @@ WorldState {
 
 | File | Purpose |
 |------|---------|
-| [`event_sourcing.lua`](file:///Users/ram/Documents/wandern/ao-world-engine/ao-processes/event_sourcing.lua) | Full event log with query capabilities |
-| [`global_event_bus.lua`](file:///Users/ram/Documents/wandern/ao-world-engine/ao-processes/global_event_bus.lua) | Broadcasts events to district processes |
+| [`event_sourcing.lua`](ao-processes/event_sourcing.lua) | Full event log with query capabilities |
+| [`global_event_bus.lua`](ao-processes/global_event_bus.lua) | Broadcasts events to district processes |
 
 **Built-in AO Handlers:**
 
@@ -131,7 +131,7 @@ EVENT_TYPES = {
 
 ### Layer 3: Arweave Permanent Tags (GraphQL Searchable)
 
-Defined in [`world_codec_13_canon_events.json`](file:///Users/ram/Documents/wandern/ao-world-engine/data/codec_chunks/world_codec_13_canon_events.json).
+Defined in [`world_codec_13_canon_events.json`](data/codec_chunks/world_codec_13_canon_events.json).
 
 **Required Tags for Permanent Events:**
 
@@ -218,7 +218,7 @@ Scene displayed in Explore sidebar
 
 ### Frontend: `useSceneGenerator.ts`
 
-[View source](file:///Users/ram/Documents/wandern/ao-world-engine-studio/src/hooks/useSceneGenerator.ts)
+[View source](ao-world-engine-studio/src/hooks/useSceneGenerator.ts)
 
 **Input — What the scene generator receives:**
 
@@ -294,7 +294,7 @@ The hook tries three endpoints in order:
 
 ### Backend: `scene_generator.py`
 
-[View source](file:///Users/ram/Documents/wandern/ao-world-engine/api/studioram/scene_generator.py)
+[View source](api/studioram/scene_generator.py)
 
 Uses **Vertex AI Imagen 3** (`imagen-3.0-generate-001`) with the world plugin style system.
 
@@ -411,4 +411,4 @@ arweaveUpload(imageData, {
 ```
 
 ### Gap 3: Video Generation
-The animation pipeline (`/Users/ram/Documents/wandern/animation/`) uses Veo 3 for video generation. Scene images generated from the Explore page could serve as keyframes for video generation — the prompt context (NPC, location, activity, mood) is already in the correct Signal Noir format.
+The animation pipeline (`animation/`) uses Veo 3 for video generation. Scene images generated from the Explore page could serve as keyframes for video generation — the prompt context (NPC, location, activity, mood) is already in the correct Signal Noir format.

@@ -23,8 +23,9 @@ import requests
 from datetime import datetime
 
 # Configuration
-UPLOADER_URL = "https://arweave-uploader-zdku5kri5a-uc.a.run.app/upload"
 DATA_DIR = os.path.join(os.path.dirname(__file__), "../data")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
+from netutil import request_with_retries, require_env_url
 RESULTS_FILE = os.path.join(os.path.dirname(__file__), "../data/arweave_uploads.json")
 
 # Data categories to upload
@@ -69,13 +70,16 @@ def upload_to_arweave(data: dict, tags: list) -> dict:
     Returns {"success": bool, "tx_id": str, "error": str}
     """
     try:
-        response = requests.post(
-            UPLOADER_URL,
+        response = request_with_retries(
+            "POST",
+            require_env_url("ARWEAVE_UPLOADER_URL"),
             json={
                 "data": data,
                 "tags": tags
             },
-            timeout=60
+            timeout=60,
+            retries=2,
+            idempotent=False,
         )
         result = response.json()
         if result.get("id"):

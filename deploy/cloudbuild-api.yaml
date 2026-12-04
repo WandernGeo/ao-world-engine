@@ -1,3 +1,7 @@
+# Cloud Build for the simulation API.
+# $PROJECT_ID comes from Cloud Build. Do not hardcode a project id.
+# Set CHAT_SERVICE_URL and GCP_PROJECT on the Cloud Run service if you use them.
+# See .env.example.
 steps:
   # Build the container image
   - name: 'gcr.io/cloud-builders/docker'

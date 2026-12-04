@@ -183,6 +183,6 @@ POST /api/scene/describe
 ## Resources
 
 - **GitHub:** https://github.com/WandernGeo/ao-world-engine
-- **API:** https://ao-npc-chat-1071951656531.us-central1.run.app
+- **API:** http://localhost:8080
 - **Arweave:** https://arweave.net
 - **AO:** https://ao.arweave.dev

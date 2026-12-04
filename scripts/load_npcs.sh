@@ -21,7 +21,9 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AO_DIR="$SCRIPT_DIR/../ao-processes"
-WALLET_PATH="${WALLET_PATH:-/Users/ram/Documents/wandern/wandern-back/arweave-wallet.json}"
+# shellcheck source=require_wallet.sh
+. "$SCRIPT_DIR/require_wallet.sh"
+resolve_wallet "$SCRIPT_DIR"
 PROCESS_ID="${1:-3KJMDJ81ob8qHUB8Fc-fn9n4pmSBqIh2S1DOM1zkqt0}"
 
 echo -e "${BLUE}════════════════════════════════════════${NC}"

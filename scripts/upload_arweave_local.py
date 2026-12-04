@@ -13,7 +13,7 @@ Usage:
 
 Requires:
     pip install arweave-python-client
-    Wallet at $ARWEAVE_WALLET_PATH
+    Wallet at WALLET_PATH (see .env.example)
 """
 import os
 import sys
@@ -24,7 +24,8 @@ import tempfile
 from datetime import datetime
 
 # Configuration
-WALLET_PATH = os.path.join(os.path.dirname(__file__), "../../$ARWEAVE_WALLET_PATH")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
+from netutil import ConfigError, resolve_wallet_path, retry_call
 DATA_DIR = os.path.join(os.path.dirname(__file__), "../data")
 RESULTS_FILE = os.path.join(os.path.dirname(__file__), "../data/arweave_uploads.json")
 
@@ -88,7 +89,7 @@ def upload_to_arweave(data: dict, tags: list, wallet) -> dict:
         
         # Sign and submit
         tx.sign()
-        tx.send()
+        retry_call(tx.send, retries=2, label="arweave tx.send")
         
         if tx.id:
             return {"success": True, "tx_id": tx.id}
@@ -167,12 +168,13 @@ def main():
         sys.exit(1)
     
     # Check for wallet
-    if not os.path.exists(WALLET_PATH):
-        print(f"\n❌ Wallet not found: {WALLET_PATH}")
+    try:
+        wallet_file = resolve_wallet_path(os.path.join(os.path.dirname(__file__), "..", "wallet.json"))
+    except ConfigError as exc:
+        print(f"\n❌ {exc}")
         sys.exit(1)
-    
-    # Load wallet
-    wallet = arweave.Wallet(WALLET_PATH)
+
+    wallet = arweave.Wallet(wallet_file)
     print(f"\n🔑 Wallet: {wallet.address}")
     print(f"   Balance: {wallet.balance} AR")
     

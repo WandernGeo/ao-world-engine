@@ -151,7 +151,7 @@ RE:ECHO City is a cyberpunk metropolis demonstrating the engine's capabilities:
 - **Aesthetic:** Signal Noir — dark environments, neon accents, cybernetic augmentation
 - **AI Dialogue:** NPCs powered by Vertex AI with persistent memory
 
-**Live instance:** [ao-world-engine-1071951656531.us-central1.run.app](https://ao-world-engine-1071951656531.us-central1.run.app)
+**Local demo:** [http://localhost:8080](http://localhost:8080)
 
 ## 7. Getting Started
 

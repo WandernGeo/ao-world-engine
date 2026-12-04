@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in the engine, API, or scripts fails
+title: "[bug] "
+labels: []
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, tick, and NPC id if relevant. Do not paste wallets or .env files.
+      placeholder: |
+        1. python demo/server.py
+        2. curl ...
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Python / Node version
+      placeholder: Python 3.12, Node 22
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      description: Trim secrets before pasting.
+    validations:
+      required: false

@@ -11,12 +11,34 @@ Local dev:
   python3 npc_chat.py
 """
 import os
+import sys
 import base64
 import json
 import hashlib
-import requests
+import logging
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+
+_API_DIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT_DIR = os.path.dirname(_API_DIR)
+for _path in (_ROOT_DIR, _API_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from netutil import (
+    BadInput,
+    bounded_text,
+    clamp_int,
+    parse_bounded_int,
+    request_with_retries,
+    require_json_object,
+    sanitize_storage_id,
+    validate_arweave_tx_id,
+    validate_tag_value,
+)
+from request_parse import query_int, register_input_errors
+
+log = logging.getLogger("ao.world.chat")
 
 # Import event engine for deterministic memories
 try:
@@ -24,10 +46,11 @@ try:
     HAS_EVENT_ENGINE = True
 except ImportError:
     HAS_EVENT_ENGINE = False
-    print("⚠️ Event engine not available - memories disabled")
+    log.warning("Event engine not available - memories disabled")
 
 app = Flask(__name__)
 CORS(app)
+register_input_errors(app)
 
 # =============================================================================
 # SERVER-SIDE TICK TRACKING — deterministic across all Cloud Run instances
@@ -95,16 +118,17 @@ try:
     import vertexai
     from vertexai.generative_models import GenerativeModel
     
-    project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT", "wandern-project-startup")
+    project = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT")
     location = os.environ.get("GCP_LOCATION", "us-central1")
-    print(f"🔧 Vertex AI init: project={project}, location={location}")
-    
+    if not project:
+        raise RuntimeError("GCP_PROJECT is not set")
+    log.info("Vertex AI init (location=%s)", location)
+
     vertexai.init(project=project, location=location)
     model = GenerativeModel("gemini-2.0-flash")
     HAS_VERTEX = True
 except Exception as e:
-    print(f"⚠️ Vertex AI not available: {e}")
-    print("   Running in mock mode with simple responses")
+    log.warning("Vertex AI not available (%s). Running in mock mode.", e)
 
 # Imagen 3 for image generation
 HAS_IMAGEN = False
@@ -488,18 +512,28 @@ def get_scheduled_location(npc_id: str, tick: int) -> tuple:
 
 def fetch_from_arweave(tx_id: str) -> dict:
     """Fetch JSON data from Arweave."""
+    tx_id = validate_arweave_tx_id(tx_id)
     if tx_id in _arweave_cache:
         return _arweave_cache[tx_id]
-    
+
     try:
-        response = requests.get(f"{ARWEAVE_GATEWAY}/{tx_id}", timeout=10)
+        response = request_with_retries(
+            "GET",
+            f"{ARWEAVE_GATEWAY}/{tx_id}",
+            timeout=10,
+            retries=2,
+            idempotent=True,
+        )
         if response.status_code == 200:
             data = response.json()
             _arweave_cache[tx_id] = data
             return data
-    except Exception as e:
-        print(f"⚠️ Arweave fetch failed for {tx_id}: {e}")
-    
+        log.warning("Arweave fetch %s returned HTTP %s", tx_id, response.status_code)
+    except BadInput:
+        raise
+    except Exception as exc:
+        log.warning("Arweave fetch failed for %s: %s", tx_id, exc)
+
     return None
 
 
@@ -531,16 +565,22 @@ def query_arweave_npcs(app_name: str = "AO-World-Engine") -> list:
             }
         }
     }
-    """ % app_name
-    
+    """ % validate_tag_value(app_name, field="app_name")
+
     try:
-        response = requests.post(
+        response = request_with_retries(
+            "POST",
             f"{ARWEAVE_GATEWAY}/graphql",
             json={"query": query},
             headers={"Content-Type": "application/json"},
-            timeout=10
+            timeout=10,
+            retries=2,
+            idempotent=True,
         )
-        
+        if response.status_code != 200:
+            log.warning("Arweave GraphQL returned HTTP %s", response.status_code)
+            return []
+
         data = response.json()
         npcs = []
         
@@ -556,8 +596,10 @@ def query_arweave_npcs(app_name: str = "AO-World-Engine") -> list:
             })
         
         return npcs
-    except Exception as e:
-        print(f"⚠️ Arweave GraphQL query failed: {e}")
+    except BadInput:
+        raise
+    except Exception as exc:
+        log.warning("Arweave GraphQL query failed: %s", exc)
         return []
 
 
@@ -758,24 +800,18 @@ def health():
 # Query real events from the on-chain AO process via CU dryrun
 # =============================================================================
 
-import urllib.request
-
 _AO_CU_URL = "https://cu64.ao-testnet.xyz"
-_AO_PROCESS_ID = "FaYphsc8GASaJEBhg4X3ZZV7jQ5hGci9klFY90mLf0E"
+_AO_PROCESS_ID = os.environ.get(
+    "AO_PROCESS_ID", "FaYphsc8GASaJEBhg4X3ZZV7jQ5hGci9klFY90mLf0E"
+).strip()
 
-# Custom redirect handler that preserves POST body on 307/308 redirects
-class _RedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if code in (307, 308):
-            new_req = urllib.request.Request(
-                newurl, data=req.data,
-                headers={k: v for k, v in req.header_items()},
-                method=req.get_method(),
-            )
-            return new_req
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-_ao_opener = urllib.request.build_opener(_RedirectHandler)
+def _cu_endpoints():
+    primary = os.environ.get("AO_CU_URL", _AO_CU_URL).strip() or _AO_CU_URL
+    endpoints = []
+    for url in (primary, "https://cu.ao-testnet.xyz", "https://cu2.ao-testnet.xyz"):
+        if url not in endpoints:
+            endpoints.append(url)
+    return endpoints
 
 # Cache AO events (CU queries are slow → cache 30s)
 _ao_events_cache = {"events": [], "ao_tick": 0, "source": "none", "ts": 0}
@@ -797,85 +833,90 @@ def _get_ao_events() -> dict:
     global _ao_events_cache
 
     now = _time.time()
-    if now - _ao_events_cache["ts"] < 30:
+    if _ao_events_cache["ts"] and now - _ao_events_cache["ts"] < 30:
         return _ao_events_cache
 
-    try:
-        # CU dryrun: POST to /dry-run?process-id=...
-        payload = json.dumps({
-            "Id": "0",
-            "Target": _AO_PROCESS_ID,
-            "Owner": "0",
-            "Data": "{}",
-            "Tags": [{"name": "Action", "value": "get-state"}],
-        }).encode("utf-8")
+    payload = {
+        "Id": "0",
+        "Target": _AO_PROCESS_ID,
+        "Owner": "0",
+        "Data": "{}",
+        "Tags": [{"name": "Action", "value": "get-state"}],
+    }
+    last_error = None
+    for cu_url in _cu_endpoints():
+        try:
+            resp = request_with_retries(
+                "POST",
+                f"{cu_url}/dry-run?process-id={_AO_PROCESS_ID}",
+                json=payload,
+                timeout=10,
+                retries=1,
+                retry_on_timeout=False,
+                idempotent=True,
+            )
+            if resp.status_code != 200:
+                log.warning("AO CU %s returned HTTP %s", cu_url, resp.status_code)
+                continue
+            result = resp.json()
 
-        req = urllib.request.Request(
-            f"{_AO_CU_URL}/dry-run?process-id={_AO_PROCESS_ID}",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with _ao_opener.open(req, timeout=15) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
+            messages = result.get("Messages", [])
+            if messages and messages[0].get("Data"):
+                data = json.loads(messages[0]["Data"])
+                raw_events = data.get("recent_events", [])
+                ao_tick = data.get("tick", 0)
 
-        # Parse the response — AO returns Messages[0].Data
-        messages = result.get("Messages", [])
-        if messages and messages[0].get("Data"):
-            data = json.loads(messages[0]["Data"])
-            raw_events = data.get("recent_events", [])
-            ao_tick = data.get("tick", 0)
+                enriched = []
+                for evt in raw_events:
+                    evt_type = evt.get("type", "unknown")
+                    meta = AO_EVENT_LABELS.get(evt_type, {
+                        "label": evt_type.replace("_", " ").title(),
+                        "icon": "📋",
+                        "severity": "minor",
+                    })
 
-            # Enrich events with labels/icons for frontend display
-            enriched = []
-            for evt in raw_events:
-                evt_type = evt.get("type", "unknown")
-                meta = AO_EVENT_LABELS.get(evt_type, {
-                    "label": evt_type.replace("_", " ").title(),
-                    "icon": "📋",
-                    "severity": "minor",
-                })
+                    desc_parts = []
+                    if evt.get("amount"):
+                        desc_parts.append(f"◊{evt['amount']:,}")
+                    if evt.get("new_budget"):
+                        desc_parts.append(f"Budget → ◊{evt['new_budget']:,}")
+                    if evt.get("weather"):
+                        desc_parts.append(evt["weather"].replace("_", " ").title())
+                    if evt.get("location"):
+                        desc_parts.append(evt["location"].replace("_", " ").title())
+                    if evt.get("severity"):
+                        desc_parts.append(f"Severity: {evt['severity']}")
+                    if evt.get("breakdown"):
+                        parts = [f"{k}: ◊{v:,}" for k, v in evt["breakdown"].items()]
+                        desc_parts.append(" | ".join(parts))
 
-                # Build description from event data
-                desc_parts = []
-                if evt.get("amount"):
-                    desc_parts.append(f"◊{evt['amount']:,}")
-                if evt.get("new_budget"):
-                    desc_parts.append(f"Budget → ◊{evt['new_budget']:,}")
-                if evt.get("weather"):
-                    desc_parts.append(evt["weather"].replace("_", " ").title())
-                if evt.get("location"):
-                    desc_parts.append(evt["location"].replace("_", " ").title())
-                if evt.get("severity"):
-                    desc_parts.append(f"Severity: {evt['severity']}")
-                if evt.get("breakdown"):
-                    parts = [f"{k}: ◊{v:,}" for k, v in evt["breakdown"].items()]
-                    desc_parts.append(" | ".join(parts))
+                    enriched.append({
+                        "type": evt_type,
+                        "tick": evt.get("tick", ao_tick),
+                        "label": meta["label"],
+                        "icon": meta["icon"],
+                        "severity": meta["severity"],
+                        "description": " — ".join(desc_parts) if desc_parts else meta["label"],
+                        "source": "ao_process",
+                        "day": evt.get("day"),
+                    })
 
-                enriched.append({
-                    "type": evt_type,
-                    "tick": evt.get("tick", ao_tick),
-                    "label": meta["label"],
-                    "icon": meta["icon"],
-                    "severity": meta["severity"],
-                    "description": " — ".join(desc_parts) if desc_parts else meta["label"],
+                _ao_events_cache = {
+                    "events": enriched,
+                    "ao_tick": ao_tick,
                     "source": "ao_process",
-                    "day": evt.get("day"),
-                })
+                    "ts": now,
+                }
+                log.info("AO events fetched: %s events at tick %s", len(enriched), ao_tick)
+                return _ao_events_cache
+        except Exception as exc:
+            last_error = exc
+            log.warning("AO CU %s failed: %s", cu_url, exc)
 
-            _ao_events_cache = {
-                "events": enriched,
-                "ao_tick": ao_tick,
-                "source": "ao_process",
-                "ts": now,
-            }
-            print(f"✅ AO events fetched: {len(enriched)} events at tick {ao_tick}")
-            return _ao_events_cache
-
-    except Exception as e:
-        print(f"⚠️ AO CU query failed: {e}")
-
-    # Return cached (even if stale) or empty
+    if last_error:
+        log.warning("AO events unavailable: %s", last_error)
+    # Remember the miss so the next request does not wait on the CU again.
+    _ao_events_cache = {**_ao_events_cache, "ts": now}
     return _ao_events_cache
 
 
@@ -995,8 +1036,9 @@ def world_state_api():
     ao_tick = ao_events.get("ao_tick", 0)
 
     raw_tick = request.args.get("tick", None)
-    if raw_tick is not None and int(raw_tick) > 0:
-        tick = int(raw_tick)
+    parsed_tick = None if raw_tick is None or raw_tick == "" else query_int("tick", 0)
+    if parsed_tick is not None and parsed_tick > 0:
+        tick = parsed_tick
     elif ao_tick > 0:
         # Primary: use AO tick from CU query (canonical, on-chain)
         tick = ao_tick + _manual_tick_offset
@@ -1170,14 +1212,10 @@ def advance_tick():
     POST body: { "ticks": 10 }
     Calls the AO process to fast-forward the simulation.
     """
-    data = request.json or {}
-    ticks = data.get("ticks", 1)
-    
-    # Safety limit via API
-    if ticks < 1:
-        ticks = 1
-    if ticks > 100:
-        ticks = 100
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        raise BadInput("JSON object body is required")
+    ticks = clamp_int(data.get("ticks", 1), default=1, lo=1, hi=100, field="ticks")
         
     try:
         # Call Node.js script to send AO message
@@ -1261,21 +1299,19 @@ def store_chat_in_ao(user_id: str, npc_id: str, message: str, response: str, use
         )
         
         if result.returncode == 0:
-            print(f"✅ Chat stored in AO: {npc_id} <-> {user_id}")
+            log.info("Chat stored in AO for npc %s", npc_id)
             return True
-        else:
-            print(f"⚠️ Failed to store chat in AO: {result.stderr[:200]}")
-            return False
-            
+        log.warning("Failed to store chat in AO: %s", (result.stderr or "")[:200])
+        return False
+
     except subprocess.TimeoutExpired:
-        print("⚠️ AO chat storage timed out")
+        log.warning("AO chat storage timed out")
         return False
     except FileNotFoundError:
-        # Node.js script not available - expected in some environments
-        print("⚠️ AO script not found - chat stored in memory only")
+        log.warning("AO script not found - chat stored in memory only")
         return False
-    except Exception as e:
-        print(f"⚠️ AO chat storage error: {e}")
+    except Exception as exc:
+        log.warning("AO chat storage error: %s", exc)
         return False
 
 
@@ -1398,12 +1434,18 @@ def npc_chat():
     NPCs remember conversations within the server session.
     Pass user_id to maintain memory across requests.
     """
-    data = request.json
-    npc_id = data.get("npc_id", "charlie")
-    tick = data.get("tick", 100)
-    message = data.get("message", "Hello")
-    user_id = data.get("user_id", "anonymous")  # Unique user identifier
+    data = require_json_object(request.get_json(silent=True))
+    npc_id = sanitize_storage_id(data.get("npc_id", "charlie"), field="npc_id", default="charlie")
+    tick = parse_bounded_int(data.get("tick", 100), default=100, minimum=0, maximum=10_000_000, field="tick")
+    message = bounded_text(data.get("message", "Hello"), field="message", default="Hello", max_length=8000)
+    if not message.strip():
+        raise BadInput("message must be a non-empty string")
+    user_id = sanitize_storage_id(data.get("user_id", "anonymous"), field="user_id", default="anonymous")
     history = data.get("history", [])  # Optional external history (deprecated, use user_id)
+    if history is None:
+        history = []
+    if not isinstance(history, list):
+        raise BadInput("history must be a list")
     
     npc_state_data = get_npc_state(npc_id, tick)
     if not npc_state_data:
@@ -1852,7 +1894,7 @@ def get_location_state(location_id: str, tick: int) -> dict:
 @app.route("/api/location/<location_id>", methods=["GET"])
 def location_state(location_id: str):
     """Get all NPCs at a location at a specific tick."""
-    tick = int(request.args.get("tick", 100))
+    tick = query_int("tick", 100, lo=0)
     state = get_location_state(location_id, tick)
     return jsonify(state)
 
@@ -1860,8 +1902,8 @@ def location_state(location_id: str):
 @app.route("/api/locations", methods=["GET"])
 def list_locations():
     """List all available locations."""
-    tick = int(request.args.get("tick", 100))
-    
+    tick = query_int("tick", 100, lo=0)
+
     locations_data = []
     for loc_id, loc_desc in LOCATIONS.items():
         loc_state = get_location_state(loc_id, tick)
@@ -1882,11 +1924,11 @@ def list_locations():
 @app.route("/api/scene/generate", methods=["POST"])
 def generate_scene():
     """Generate a visual scene description and optionally an image."""
-    data = request.json
-    location_id = data.get("location", "neon_bar")
-    tick = data.get("tick", 100)
+    data = require_json_object(request.get_json(silent=True))
+    location_id = sanitize_storage_id(data.get("location", "neon_bar"), field="location", default="neon_bar")
+    tick = parse_bounded_int(data.get("tick", 100), default=100, minimum=0, maximum=10_000_000, field="tick")
     generate_image = data.get("generate_image", False)
-    action = data.get("action", "")
+    action = bounded_text(data.get("action", ""), field="action", default="", max_length=500)
     
     # Get location state with all NPCs
     loc_state = get_location_state(location_id, tick)
@@ -2033,10 +2075,10 @@ NPC_VISUALS = {
 @app.route("/api/scene/describe", methods=["POST"])
 def describe_scene():
     """Generate text description of scene (free, no image generation)."""
-    data = request.json
-    npc_id = data.get("npc_id", "kira")
-    tick = data.get("tick", 100)
-    action = data.get("action", "observing the city")
+    data = require_json_object(request.get_json(silent=True))
+    npc_id = sanitize_storage_id(data.get("npc_id", "kira"), field="npc_id", default="kira")
+    tick = parse_bounded_int(data.get("tick", 100), default=100, minimum=0, maximum=10_000_000, field="tick")
+    action = bounded_text(data.get("action", "observing the city"), field="action", default="observing the city", max_length=500)
     
     state = get_npc_state(npc_id, tick)
     if not state:
@@ -2092,10 +2134,10 @@ Write a cinematic scene description:"""
 @app.route("/api/scene/prompt", methods=["POST"])
 def get_scene_prompt():
     """Get the image generation prompt (for users to use with their own API keys)."""
-    data = request.json
-    npc_id = data.get("npc_id", "kira")
-    tick = data.get("tick", 100)
-    action = data.get("action", "standing in the rain")
+    data = require_json_object(request.get_json(silent=True))
+    npc_id = sanitize_storage_id(data.get("npc_id", "kira"), field="npc_id", default="kira")
+    tick = parse_bounded_int(data.get("tick", 100), default=100, minimum=0, maximum=10_000_000, field="tick")
+    action = bounded_text(data.get("action", "standing in the rain"), field="action", default="standing in the rain", max_length=500)
     
     state = get_npc_state(npc_id, tick)
     if not state:
@@ -2160,4 +2202,5 @@ if __name__ == "__main__":
     print(f"   Vertex AI: {'✅' if HAS_VERTEX else '❌ (mock mode)'}")
     print(f"   Arweave Gateway: {ARWEAVE_GATEWAY}")
     print(f"   Running on http://localhost:{port}")
-    app.run(host="0.0.0.0", port=port, debug=True)
+    debug = os.environ.get("FLASK_DEBUG", "").lower() in ("1", "true", "yes")
+    app.run(host="0.0.0.0", port=port, debug=debug)
