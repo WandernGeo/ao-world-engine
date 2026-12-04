@@ -4,6 +4,11 @@ All notable changes to the AO World Engine project.
 
 ## [Unreleased]
 
+### Changed
+- License is MIT, copyright Wandern Inc. The previous `LICENSE` file was a shortened AGPL notice plus extra terms, which GitHub could not recognize as an OSI license.
+- Local configuration belongs in environment variables (see `.env.example`). Personal paths and cloud project identifiers are no longer in the tree.
+- AO and Arweave calls use timeouts and retries. Invalid API input returns HTTP 400 instead of a traceback. A down compute unit is cached briefly so it does not stall every request.
+
 ### Added
 - **NPC Memory System** - NPCs now remember users across sessions
   - Conversations saved to `data/memories/{user_id}/`

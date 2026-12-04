@@ -23,8 +23,16 @@ except ImportError:
     sys.exit(1)
 
 # Paths
-WALLET_PATH = "$ARWEAVE_WALLET_PATH"
+sys.path.insert(0, str(Path(__file__).parent.parent / "api"))
+from netutil import ConfigError, resolve_wallet_path, retry_call
 PROJECT_ROOT = Path(__file__).parent.parent
+
+def load_wallet():
+    try:
+        return resolve_wallet_path(str(PROJECT_ROOT / "wallet.json"))
+    except ConfigError as exc:
+        print(exc)
+        sys.exit(1)
 
 # Files to deploy (all under 100KB)
 DEPLOY_FILES = [
@@ -89,7 +97,7 @@ def upload_file(wallet, file_info: dict) -> str:
     
     print("   🚀 Uploading...")
     try:
-        tx.send()
+        retry_call(tx.send, retries=2, label="arweave tx.send")
         print(f"   ✅ TX: {tx.id}")
         return tx.id
     except Exception as e:
@@ -104,7 +112,7 @@ def upload_test():
     print("=" * 50)
     
     # Load wallet
-    wallet = arweave.Wallet(WALLET_PATH)
+    wallet = arweave.Wallet(load_wallet())
     print(f"💼 Wallet: {wallet.address[:20]}...")
     print(f"💰 Balance: {wallet.balance} AR")
     
@@ -133,7 +141,7 @@ def upload_test():
     
     print("🚀 Submitting to Arweave network...")
     try:
-        tx.send()
+        retry_call(tx.send, retries=2, label="arweave tx.send")
         print(f"\n✅ SUCCESS!")
         print(f"   TX ID: {tx.id}")
         print(f"   View: https://arweave.net/{tx.id}")
@@ -151,7 +159,7 @@ def deploy_all():
     print("=" * 50)
     
     # Load wallet
-    wallet = arweave.Wallet(WALLET_PATH)
+    wallet = arweave.Wallet(load_wallet())
     print(f"💼 Wallet: {wallet.address[:20]}...")
     print(f"💰 Balance: {wallet.balance} AR")
     

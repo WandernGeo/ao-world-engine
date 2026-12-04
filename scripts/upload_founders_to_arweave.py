@@ -27,6 +27,8 @@ from data.founding_npcs import FOUNDING_NPCS
 from api.founding_npcs import create_npc_for_arweave
 
 # Wallet location
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'api'))
+from netutil import ConfigError, resolve_wallet_path, retry_call
 WALLET_PATH = os.path.join(os.path.dirname(__file__), '..', 'wallet.json')
 
 
@@ -66,7 +68,7 @@ def upload_npc_profile(npc_key: str, npc_data: dict, wallet, dry_run: bool = Fal
             tx.add_tag(tag["name"], tag["value"])
 
         tx.sign()
-        tx.send()
+        retry_call(tx.send, retries=2, label="arweave tx.send")
 
         if tx.id:
             print(f"     ✅ TX: {tx.id}")
@@ -110,11 +112,13 @@ def main():
     print("=" * 60)
 
     # Load wallet
-    if not os.path.exists(WALLET_PATH):
-        print(f"❌ Wallet not found at {WALLET_PATH}")
+    try:
+        wallet_file = resolve_wallet_path(WALLET_PATH)
+    except ConfigError as exc:
+        print(f"❌ {exc}")
         sys.exit(1)
 
-    wallet = arweave.Wallet(WALLET_PATH)
+    wallet = arweave.Wallet(wallet_file)
     print(f"Wallet: {wallet.address}")
     print(f"NPCs to upload: {len(FOUNDING_NPCS)}")
     print(f"Mode: {'DRY RUN' if args.dry_run else 'LIVE UPLOAD'}")

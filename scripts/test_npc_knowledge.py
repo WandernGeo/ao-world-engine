@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import requests
 
-API_URL = "https://ao-npc-chat-1071951656531.us-east1.run.app"
+API_URL = os.environ.get("NPC_CHAT_API_URL", "http://localhost:8080")
 RESULTS_DIR = os.path.join(os.path.dirname(__file__), '..', 'data')
 
 # ============================================================
@@ -628,7 +628,8 @@ def run_tests(quick=False):
     
     for i, tc in enumerate(tests_to_run):
         # Unique user_id per test to avoid memory cross-contamination
-        user_id = f"tester_{hashlib.md5(f'{tc['npc_id']}_{i}'.encode()).hexdigest()[:8]}"
+        digest = hashlib.md5(f"{tc['npc_id']}_{i}".encode()).hexdigest()[:8]
+        user_id = f"tester_{digest}"
         
         cat = tc["category"]
         npc = tc["npc_id"]

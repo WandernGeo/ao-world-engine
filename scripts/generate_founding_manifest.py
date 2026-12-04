@@ -8,7 +8,7 @@ import json
 import hashlib
 
 # Add api directory to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'api'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'api'))
 
 from founding_npcs import FOUNDING_NPCS, LOCATIONS
 

@@ -7,11 +7,8 @@ import json
 import requests
 from datetime import datetime
 
-# Cloud Function URL
-ARWEAVE_UPLOADER_URL = os.environ.get(
-    "ARWEAVE_UPLOADER_URL",
-    "https://arweave-uploader-zdku5kri5a-uc.a.run.app"
-)
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
+from netutil import request_with_retries, require_env_url
 
 def main():
     codec_path = os.path.join(os.path.dirname(__file__), "world_codec.json")
@@ -35,7 +32,14 @@ def main():
     
     print(f"📤 Uploading World Codec ({len(json.dumps(codec))} bytes)...")
     
-    response = requests.post(ARWEAVE_UPLOADER_URL, json=payload, timeout=60)
+    response = request_with_retries(
+        "POST",
+        require_env_url("ARWEAVE_UPLOADER_URL"),
+        json=payload,
+        timeout=60,
+        retries=2,
+        idempotent=False,
+    )
     
     if response.status_code in [200, 201]:
         result = response.json()

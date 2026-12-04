@@ -10,7 +10,7 @@ import hashlib
 from datetime import datetime
 
 # Whitepaper content
-WHITEPAPER_PATH = "/Users/ram/Documents/wandern/ao-world-engine/docs/WHITEPAPER.md"
+WHITEPAPER_PATH = os.path.join(os.path.dirname(__file__), "..", "docs", "WHITEPAPER.md")
 
 def create_whitepaper_upload():
     """Create the upload bundle for the whitepaper."""

@@ -161,6 +161,6 @@ Contact: [studioram.app](https://studioram.app)
 
 ## Example: RE:ECHO City Demo
 
-The demo at [ao-world-engine.run.app](https://ao-world-engine-1071951656531.us-central1.run.app) shows our flagship world **RE:ECHO City** - a cyberpunk noir dystopia.
+The demo at [ao-world-engine.run.app](http://localhost:8080) shows our flagship world **RE:ECHO City** - a cyberpunk noir dystopia.
 
 > Note: RE:ECHO City content (style guide, characters, lore) is proprietary. The demo shows what's possible with the engine. Create your own world or contact us for licensing.

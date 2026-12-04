@@ -15,11 +15,14 @@ const HOURS_PER_DAY = 24;
 // AO QUERIES
 // =============================================================================
 
-async function queryAO(action, data = {}) {
+async function queryAO(action, data = {}, attempt = 0) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
         const response = await fetch(`${AO_GATEWAY}/dry-run?process-id=${AO_PROCESS_ID}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify({
                 Id: '0000000000000000000000000000000000000000001',
                 Target: AO_PROCESS_ID,
@@ -34,7 +37,12 @@ async function queryAO(action, data = {}) {
             })
         });
 
-        if (!response.ok) return null;
+        if (!response.ok) {
+            if (attempt < 1 && (response.status === 429 || response.status >= 500)) {
+                return queryAO(action, data, attempt + 1);
+            }
+            return null;
+        }
 
         const result = await response.json();
         if (result.Messages && result.Messages.length > 0) {
@@ -46,8 +54,13 @@ async function queryAO(action, data = {}) {
         }
         return result;
     } catch (error) {
+        if (attempt < 1) {
+            return queryAO(action, data, attempt + 1);
+        }
         console.error('AO query error:', error);
         return null;
+    } finally {
+        clearTimeout(timer);
     }
 }
 

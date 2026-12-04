@@ -16,12 +16,18 @@ import { message, result, createDataItemSigner } from '@permaweb/aoconnect';
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { loadWallet, withRetries, withTimeout } from './ao_retry.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, '..');
 
-const PROCESS_ID = '3KJMDJ81ob8qHUB8Fc-fn9n4pmSBqIh2S1DOM1zkqt0';
-const WALLET_PATH = '/Users/ram/Documents/wandern/wandern-back/arweave-wallet.json';
+const PROCESS_ID = process.env.AO_PROCESS_ID || '3KJMDJ81ob8qHUB8Fc-fn9n4pmSBqIh2S1DOM1zkqt0';
+const WALLET_PATH = process.env.WALLET_PATH || '';
+const AO_TIMEOUT_MS = Number(process.env.AO_TIMEOUT_MS || 20000);
+
+async function aoCall(label, fn) {
+    return withRetries(() => withTimeout(fn(), AO_TIMEOUT_MS, label), { retries: 1, label });
+}
 
 // Paths to codec data
 const CODEC_PATH = join(PROJECT_ROOT, 'data/codec_chunks/world_codec_01_npcs_expanded.json');
@@ -113,23 +119,22 @@ async function loadSchedulesToAO(schedules) {
     console.log(`\n📤 Loading ${schedules.length} schedules to AO...`);
 
     try {
-        const wallet = JSON.parse(readFileSync(WALLET_PATH, 'utf8'));
+        const wallet = loadWallet(WALLET_PATH);
         const signer = createDataItemSigner(wallet);
 
-        const msgId = await message({
+        const msgId = await aoCall('AO message', () => message({
             process: PROCESS_ID,
             signer,
             tags: [{ name: 'Action', value: 'load-npc-schedules' }],
             data: JSON.stringify({ schedules })
-        });
+        }));
 
         console.log(`   Message ID: ${msgId}`);
 
-        // Wait for result
-        const res = await result({
+        const res = await aoCall('AO result', () => result({
             message: msgId,
             process: PROCESS_ID
-        });
+        }));
 
         if (res.Messages && res.Messages.length > 0) {
             const response = JSON.parse(res.Messages[0].Data);
@@ -153,20 +158,20 @@ async function verifySchedules() {
     console.log(`\n🔍 Verifying loaded schedules...`);
 
     try {
-        const wallet = JSON.parse(readFileSync(WALLET_PATH, 'utf8'));
+        const wallet = loadWallet(WALLET_PATH);
         const signer = createDataItemSigner(wallet);
 
-        const msgId = await message({
+        const msgId = await aoCall('AO message', () => message({
             process: PROCESS_ID,
             signer,
             tags: [{ name: 'Action', value: 'get-npc-locations' }],
             data: '{}'
-        });
+        }));
 
-        const res = await result({
+        const res = await aoCall('AO result', () => result({
             message: msgId,
             process: PROCESS_ID
-        });
+        }));
 
         if (res.Messages && res.Messages.length > 0) {
             const response = JSON.parse(res.Messages[0].Data);
@@ -222,13 +227,17 @@ async function main() {
     // Load to AO
     const response = await loadSchedulesToAO(allSchedules);
 
-    if (response) {
-        await verifySchedules();
+    if (!response) {
+        process.exit(1);
     }
+    await verifySchedules();
 
     console.log('\n═══════════════════════════════════════════════════════');
     console.log('  Complete!');
     console.log('═══════════════════════════════════════════════════════\n');
 }
 
-main().catch(console.error);
+main().catch((error) => {
+    console.error(error.message || error);
+    process.exit(1);
+});

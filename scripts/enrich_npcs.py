@@ -33,8 +33,8 @@ INPUT_DIR = DATA_DIR / "generated_npcs"
 OUTPUT_DIR = DATA_DIR / "enriched_npcs"
 
 # Vertex AI config
-PROJECT_ID = "${GCP_PROJECT:-your-gcp-project}"
-LOCATION = "us-central1"
+PROJECT_ID = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("GCP_PROJECT", "")
+LOCATION = os.environ.get("GCP_LOCATION", "us-central1")
 MODEL_ID = "gemini-2.0-flash"
 
 BACKSTORY_PROMPT = """You are a fiction writer creating character backgrounds for a cyberpunk city simulation.
@@ -73,6 +73,9 @@ def init_vertex():
     """Initialize Vertex AI."""
     if not HAS_VERTEX:
         print("❌ vertexai package required. Run: pip install google-cloud-aiplatform")
+        sys.exit(1)
+    if not PROJECT_ID:
+        print("GCP_PROJECT is required for NPC enrichment. See .env.example.")
         sys.exit(1)
     vertexai.init(project=PROJECT_ID, location=LOCATION)
     return GenerativeModel(MODEL_ID)

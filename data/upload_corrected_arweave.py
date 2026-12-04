@@ -8,12 +8,12 @@ to Arweave via the wandern-arweave-uploader Cloud Function.
 """
 
 import json
-import requests
 import os
+import sys
 from datetime import datetime
 
-# Cloud Function URL
-UPLOADER_URL = "$ARWEAVE_UPLOADER_URL"
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
+from netutil import request_with_retries, require_env_url
 
 # Import the corrected NPC data
 import sys
@@ -30,10 +30,13 @@ def upload_to_arweave(data: dict, tags: list, name: str) -> dict:
     
     print(f"📤 Uploading {name}...")
     try:
-        response = requests.post(
-            UPLOADER_URL,
+        response = request_with_retries(
+            "POST",
+            require_env_url("ARWEAVE_UPLOADER_URL"),
             json=payload,
-            timeout=60
+            timeout=60,
+            retries=2,
+            idempotent=False,
         )
         result = response.json()
         if result.get("success"):

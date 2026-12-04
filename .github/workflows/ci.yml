@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install demo dependencies
+        run: pip install -r demo/requirements.txt
+
+      - name: Python unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile Python sources
+        run: python -m compileall -q api scripts demo
+
+      - name: Node tests
+        run: node --test tests/ao_retry.test.mjs
+
+      - name: Syntax-check AO scripts
+        run: |
+          node --check scripts/ao_retry.mjs
+          node --check scripts/send_ao_message.mjs
+          node --check scripts/deploy_ao_node.mjs
+          node --check scripts/deploy_ao_mainnet.mjs
+          node --check scripts/query_ao_world.mjs
+          node --check scripts/load_npc_schedules.mjs
